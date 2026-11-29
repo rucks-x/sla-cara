@@ -1,4 +1,51 @@
-   - name: Baixar OpenOrbis Toolchain
+
+name: Build PS4 PKG
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  OO_VERSION: v0.5.4
+  DOTNET_ROLL_FORWARD: Major
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  ps4-pkg:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Baixar projeto
+        uses: actions/checkout@v4
+
+      - name: Instalar dependências
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm imagemagick unzip curl tar libicu-dev
+
+      - name: Instalar .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Verificar ferramentas
+        run: |
+          clang --version
+          ld.lld --version
+          dotnet --info
+
+      - name: Baixar ExcelJS
+        run: |
+          mkdir -p libs
+          curl -fL --retry 3 -o libs/exceljs.min.js https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js
+
+      - name: Baixar OpenOrbis Toolchain
         run: |
           set -euxo pipefail
 
@@ -29,6 +76,31 @@
           chmod +x "$TC"/bin/linux/* || true
 
           echo "OpenOrbis instalado em: $TC"
-
           ls -la "$TC"
           ls -la "$TC/bin/linux"
+
+      - name: Verificar estrutura
+        run: |
+          test -f ps4/build.sh
+          test -n "$OO_PS4_TOOLCHAIN"
+          test -f "$OO_PS4_TOOLCHAIN/link.x"
+          echo "Estrutura verificada!"
+
+      - name: Gerar PKG
+        run: |
+          set -euxo pipefail
+          bash -x ./ps4/build.sh
+
+      - name: Verificar PKG
+        if: success()
+        run: |
+          find ps4 -type f -name "*.pkg"
+          test -f ps4/out/RelatorioServico-PS4.pkg
+
+      - name: Enviar PKG
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RelatorioServico-PS4-PKG
+          path: ps4/out/RelatorioServico-PS4.pkg
+          if-no-files-found: error
