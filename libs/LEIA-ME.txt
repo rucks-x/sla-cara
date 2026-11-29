@@ -1,0 +1,3 @@
+Coloque aqui o arquivo exceljs.min.js (ExcelJS 4.4.0):
+https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js
+Sem ele, o app tenta baixar da internet ao abrir.
