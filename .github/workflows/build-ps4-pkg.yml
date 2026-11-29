@@ -1,5 +1,4 @@
-
-      - name: Baixar OpenOrbis Toolchain
+   - name: Baixar OpenOrbis Toolchain
         run: |
           set -euxo pipefail
 
