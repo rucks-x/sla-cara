@@ -1,30 +1,37 @@
 
-name: Build PS4 PKG
+name: Build RelatorioServico PS4
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
       - master
-  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ps4-pkg-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   OO_VERSION: v0.5.4
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
-  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1'
+  DOTNET_NOLOGO: '1'
+  DOTNET_ROLL_FORWARD: Major
 
 jobs:
-  ps4-pkg:
+  build:
+    name: Compile PS4 Package
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
 
     steps:
-      - name: Baixar projeto
+      - name: 1 - Checkout
         uses: actions/checkout@v4
 
-      - name: Instalar dependências
+      - name: 2 - Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -35,56 +42,72 @@ jobs:
             unzip \
             curl \
             tar \
+            file \
             libicu-dev
 
-      - name: Instalar .NET 8
+      - name: 3 - Setup .NET 8
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
-      - name: Verificar ferramentas
+      - name: 4 - Verify environment
         run: |
           set -e
 
+          echo "===== SYSTEM ====="
+          uname -a
+
+          echo "===== CLANG ====="
           clang --version
+
+          echo "===== LLD ====="
           ld.lld --version
 
-          dotnet --info > dotnet-info.txt 2>&1
-          sed -n '1,15p' dotnet-info.txt
-
+          echo "===== DOTNET ====="
+          dotnet --version
           dotnet --list-sdks
           dotnet --list-runtimes
 
-      - name: Baixar ExcelJS
+          dotnet --info > dotnet-info.txt
+
+          echo "Environment ready!"
+
+      - name: 5 - Download ExcelJS
         run: |
           set -e
 
           mkdir -p libs
 
           curl -fL --retry 3 \
-            -o libs/exceljs.min.js \
-            https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js
+            https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js \
+            -o libs/exceljs.min.js
 
-      - name: Baixar OpenOrbis Toolchain
+          test -s libs/exceljs.min.js
+
+      - name: 6 - Download OpenOrbis
         run: |
-          set -euxo pipefail
+          set -euo pipefail
 
           mkdir -p oo
 
           URL="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OO_VERSION}/toolchain-llvm-18.tar.gz"
 
+          echo "Downloading OpenOrbis..."
+
           curl -fL --retry 3 "$URL" -o oo/toolchain.tar.gz
+
+          echo "Checking archive..."
 
           tar -tzf oo/toolchain.tar.gz > oo/file-list.txt
 
-          sed -n '1,40p' oo/file-list.txt
+          echo "Extracting archive..."
 
           tar -xzf oo/toolchain.tar.gz -C oo
 
           LINKX="$(find oo -type f -name link.x -print -quit)"
 
           if [ -z "$LINKX" ]; then
-            echo "ERRO: link.x não encontrado!"
+            echo "ERROR: link.x not found"
             find oo -maxdepth 5 -type f
             exit 1
           fi
@@ -96,47 +119,90 @@ jobs:
 
           chmod +x "$TC"/bin/linux/* || true
 
-          echo "OpenOrbis instalado em: $TC"
+          echo "OpenOrbis installed:"
+          echo "$TC"
 
-          ls -la "$TC"
           ls -la "$TC/bin/linux"
 
-      - name: Verificar estrutura do projeto
+      - name: 7 - Verify project
         run: |
           set -e
 
-          test -f ps4/build.sh
+          echo "Checking project structure..."
 
-          test -n "$OO_PS4_TOOLCHAIN"
+          if [ ! -f ps4/build.sh ]; then
+            echo "ERROR: ps4/build.sh not found"
+            exit 1
+          fi
 
-          test -f "$OO_PS4_TOOLCHAIN/link.x"
+          if [ ! -d ps4 ]; then
+            echo "ERROR: ps4 directory not found"
+            exit 1
+          fi
 
-          echo "Estrutura verificada!"
+          echo "Project files:"
+          find ps4 -maxdepth 2 -type f
 
-      - name: Gerar PKG
+          echo "Project verified!"
+
+      - name: 8 - Prepare build
         run: |
-          set -euxo pipefail
+          set -e
 
-          bash -x ./ps4/build.sh
+          chmod +x ps4/build.sh
 
-      - name: Verificar PKG gerado
+          echo "Build script:"
+          sed -n '1,240p' ps4/build.sh
+
+          echo "Toolchain:"
+          echo "$OO_PS4_TOOLCHAIN"
+
+      - name: 9 - Build PS4 PKG
+        run: |
+          set -Eeuo pipefail
+
+          echo "Starting PS4 build..."
+
+          bash -x ps4/build.sh 2>&1 | tee build-log.txt
+
+      - name: 10 - Validate package
         if: success()
         run: |
           set -e
 
+          echo "Searching for PKG..."
+
           find ps4 -type f -name "*.pkg"
 
-          if [ ! -f ps4/out/RelatorioServico-PS4.pkg ]; then
-            echo "ERRO: PKG não foi gerado!"
+          PKG="ps4/out/RelatorioServico-PS4.pkg"
+
+          if [ ! -s "$PKG" ]; then
+            echo "ERROR: PKG missing or empty!"
             exit 1
           fi
 
-          echo "PKG gerado com sucesso!"
+          echo "Package generated successfully!"
 
-      - name: Enviar PKG
+          ls -lh "$PKG"
+          file "$PKG"
+
+      - name: 11 - Upload PS4 PKG
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: RelatorioServico-PS4-PKG
           path: ps4/out/RelatorioServico-PS4.pkg
           if-no-files-found: error
+          retention-days: 7
+
+      - name: 12 - Upload diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PS4-Build-Diagnostics
+          path: |
+            build-log.txt
+            dotnet-info.txt
+            oo/file-list.txt
+          if-no-files-found: ignore
+          retention-days: 7
