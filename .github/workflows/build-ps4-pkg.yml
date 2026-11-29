@@ -13,8 +13,8 @@ permissions:
 
 env:
   OO_VERSION: v0.5.4
-  DOTNET_ROLL_FORWARD: Major
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1'
 
 jobs:
   ps4-pkg:
@@ -27,23 +27,43 @@ jobs:
       - name: Instalar dependências
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm imagemagick unzip curl tar libicu-dev
+          sudo apt-get install -y \
+            clang \
+            lld \
+            llvm \
+            imagemagick \
+            unzip \
+            curl \
+            tar \
+            libicu-dev
 
-      - name: Instalar .NET
+      - name: Instalar .NET 8
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
       - name: Verificar ferramentas
         run: |
+          set -e
+
           clang --version
           ld.lld --version
-          dotnet --info
+
+          dotnet --info > dotnet-info.txt 2>&1
+          sed -n '1,15p' dotnet-info.txt
+
+          dotnet --list-sdks
+          dotnet --list-runtimes
 
       - name: Baixar ExcelJS
         run: |
+          set -e
+
           mkdir -p libs
-          curl -fL --retry 3 -o libs/exceljs.min.js https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js
+
+          curl -fL --retry 3 \
+            -o libs/exceljs.min.js \
+            https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js
 
       - name: Baixar OpenOrbis Toolchain
         run: |
@@ -56,11 +76,12 @@ jobs:
           curl -fL --retry 3 "$URL" -o oo/toolchain.tar.gz
 
           tar -tzf oo/toolchain.tar.gz > oo/file-list.txt
-          head -40 oo/file-list.txt
+
+          sed -n '1,40p' oo/file-list.txt
 
           tar -xzf oo/toolchain.tar.gz -C oo
 
-          LINKX="$(find oo -type f -name link.x | head -n 1)"
+          LINKX="$(find oo -type f -name link.x -print -quit)"
 
           if [ -z "$LINKX" ]; then
             echo "ERRO: link.x não encontrado!"
@@ -76,26 +97,41 @@ jobs:
           chmod +x "$TC"/bin/linux/* || true
 
           echo "OpenOrbis instalado em: $TC"
+
           ls -la "$TC"
           ls -la "$TC/bin/linux"
 
-      - name: Verificar estrutura
+      - name: Verificar estrutura do projeto
         run: |
+          set -e
+
           test -f ps4/build.sh
+
           test -n "$OO_PS4_TOOLCHAIN"
+
           test -f "$OO_PS4_TOOLCHAIN/link.x"
+
           echo "Estrutura verificada!"
 
       - name: Gerar PKG
         run: |
           set -euxo pipefail
+
           bash -x ./ps4/build.sh
 
-      - name: Verificar PKG
+      - name: Verificar PKG gerado
         if: success()
         run: |
+          set -e
+
           find ps4 -type f -name "*.pkg"
-          test -f ps4/out/RelatorioServico-PS4.pkg
+
+          if [ ! -f ps4/out/RelatorioServico-PS4.pkg ]; then
+            echo "ERRO: PKG não foi gerado!"
+            exit 1
+          fi
+
+          echo "PKG gerado com sucesso!"
 
       - name: Enviar PKG
         if: success()
