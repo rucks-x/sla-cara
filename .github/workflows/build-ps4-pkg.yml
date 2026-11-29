@@ -1,3 +1,4 @@
+
 name: Build PS4 PKG
 
 on:
@@ -5,63 +6,123 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   OO_VERSION: v0.5.4
   DOTNET_ROLL_FORWARD: Major
-  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1'
-  DOTNET_EnableWriteXorExecute: '0'
   DOTNET_CLI_TELEMETRY_OPTOUT: '1'
 
 jobs:
   ps4-pkg:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+    runs-on: ubuntu-24.04
 
-      - name: Instalar ferramentas (clang, lld, ImageMagick)
+    steps:
+      - name: Baixar projeto
+        uses: actions/checkout@v4
+
+      - name: Instalar dependências
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld imagemagick unzip
+          sudo apt-get install -y \
+            clang \
+            lld \
+            llvm \
+            imagemagick \
+            unzip \
+            curl \
+            tar \
+            libicu-dev
 
-      - uses: actions/setup-dotnet@v4
+      - name: Instalar .NET
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
-      - name: Baixar ExcelJS para uso offline
+      - name: Verificar ferramentas
+        run: |
+          clang --version
+          ld.lld --version
+          dotnet --info
+
+      - name: Baixar ExcelJS
         run: |
           mkdir -p libs
-          curl -fL -o libs/exceljs.min.js https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js
+          curl -fL --retry 3 \
+            -o libs/exceljs.min.js \
+            https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js
 
-      - name: Baixar o toolchain OpenOrbis
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Baixar OpenOrbis Toolchain
         run: |
           set -euxo pipefail
+
           mkdir -p oo
-          URL="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OO_VERSION}/${OO_VERSION}.tar.gz"
-          if curl -fL -o oo/toolchain.tar.gz "$URL"; then
-            tar -xzf oo/toolchain.tar.gz -C oo
-          else
-            echo "Link direto falhou; tentando pelos assets da release"
-            gh release view "$OO_VERSION" --repo OpenOrbis/OpenOrbis-PS4-Toolchain --json assets --jq '.assets[].name'
-            if gh release download "$OO_VERSION" --repo OpenOrbis/OpenOrbis-PS4-Toolchain --pattern '*.tar.gz' --dir oo; then
-              for f in oo/*.tar.gz; do tar -xzf "$f" -C oo; done
-            else
-              gh release download "$OO_VERSION" --repo OpenOrbis/OpenOrbis-PS4-Toolchain --pattern '*.zip' --dir oo
-              for f in oo/*.zip; do unzip -q "$f" -d oo; done
-            fi
+
+          URL="https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OO_VERSION}/toolchain-llvm-18.tar.gz"
+
+          curl -fL --retry 3 "$URL" -o oo/toolchain.tar.gz
+
+          tar -tzf oo/toolchain.tar.gz | head -40
+
+          tar -xzf oo/toolchain.tar.gz -C oo
+
+          LINKX="$(find oo -type f -name link.x | head -n 1)"
+
+          if [ -z "$LINKX" ]; then
+            echo "ERRO: link.x não encontrado!"
+            find oo -maxdepth 4 -type f | head -100
+            exit 1
           fi
-          LINKX="$(find oo -name link.x | head -n 1)"
-          test -n "$LINKX"
+
           TC="$(cd "$(dirname "$LINKX")" && pwd)"
+
           echo "OO_PS4_TOOLCHAIN=$TC" >> "$GITHUB_ENV"
+          echo "$TC/bin/linux" >> "$GITHUB_PATH"
+
           chmod +x "$TC"/bin/linux/* || true
-          ls "$TC" "$TC/bin/linux"
 
-      - name: Gerar o .pkg
-        run: bash -x ./ps4/build.sh
+          echo "OpenOrbis instalado em: $TC"
 
-      - uses: actions/upload-artifact@v4
+          ls -la "$TC"
+          ls -la "$TC/bin/linux"
+
+      - name: Verificar estrutura do projeto
+        run: |
+          echo "Verificando arquivos..."
+
+          test -f ps4/build.sh || {
+            echo "ERRO: ps4/build.sh não encontrado"
+            exit 1
+          }
+
+          test -n "$OO_PS4_TOOLCHAIN"
+          test -f "$OO_PS4_TOOLCHAIN/link.x"
+
+          echo "Estrutura verificada!"
+
+      - name: Gerar PKG
+        run: |
+          set -euxo pipefail
+
+          bash -x ./ps4/build.sh
+
+      - name: Verificar PKG gerado
+        if: success()
+        run: |
+          echo "Procurando arquivos PKG..."
+
+          find ps4 -type f -name "*.pkg"
+
+          test -f ps4/out/RelatorioServico-PS4.pkg || {
+            echo "ERRO: PKG não foi gerado no caminho esperado!"
+            exit 1
+          }
+
+      - name: Enviar PKG
+        if: success()
+        uses: actions/upload-artifact@v4
         with:
           name: RelatorioServico-PS4-PKG
           path: ps4/out/RelatorioServico-PS4.pkg
+          if-no-files-found: error
